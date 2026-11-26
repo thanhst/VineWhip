@@ -32,6 +32,7 @@ struct Strike {
     Clock::time_point start;
     bool allowBoost;
     std::optional<BoostResult> result;
+    WhipKind whipKind;
 };
 
 float Elapsed(const Strike& strike)
@@ -102,6 +103,7 @@ public:
         if (!AddTrayIcon()) {
             SetTimer(window_, kTrayTimer, 1000, nullptr);
         }
+        panel_.LoadMascotSprites();
         panel_.Refresh(window_);
         ShowWindow(window_, SW_SHOWNORMAL);
         SyncTimers();
@@ -146,10 +148,10 @@ private:
             PAINTSTRUCT paint{};
             const HDC dc = BeginPaint(window_, &paint);
             const std::optional<PanelStrike> effect = strike_
-                ? std::optional(PanelStrike{strike_->target, strike_->result, Elapsed(*strike_)})
+                ? std::optional(PanelStrike{strike_->target, strike_->result, Elapsed(*strike_), strike_->whipKind})
                 : std::nullopt;
             panel_.Paint(window_, dc, {whip_, boostEnabled_, animation_, reducedMotion_,
-                restorePending_, boostHotkeyRegistered_, priorities_.Pid(), intensity_},
+                restorePending_, boostHotkeyRegistered_, priorities_.Pid(), intensity_, whipKind_},
                 effect ? &*effect : nullptr);
             EndPaint(window_, &paint);
             return 0;
@@ -175,6 +177,8 @@ private:
             const POINT point{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
             if (panel_.HitsBoostSwitch(window_, point)) {
                 ToggleBoost();
+            } else if (const auto kind = panel_.WhipKindAt(window_, point)) {
+                SelectWhip(*kind);
             } else {
                 HitRow(panel_.HitTest(window_, point));
             }
@@ -270,6 +274,9 @@ private:
         case VK_NEXT: index += Panel::visibleRows; break;
         case VK_HOME: index = 0; break;
         case VK_END: index = panel_.Count() - 1; break;
+        case '1': SelectWhip(WhipKind::vine); return true;
+        case '2': SelectWhip(WhipKind::rattan); return true;
+        case '3': SelectWhip(WhipKind::leather); return true;
         case VK_RETURN:
         case VK_SPACE:
             if (!(flags & (1L << 30))) {
@@ -283,6 +290,12 @@ private:
         return true;
     }
 
+    void SelectWhip(WhipKind kind)
+    {
+        whipKind_ = kind;
+        InvalidateRect(window_, nullptr, FALSE);
+    }
+
     void HitRow(int index)
     {
         const auto* app = panel_.AppAt(index);
@@ -294,7 +307,7 @@ private:
         if (!whip_ || closing_) {
             return;
         }
-        strike_ = Strike{target, Clock::now(), boostEnabled_, std::nullopt};
+        strike_ = Strike{target, Clock::now(), boostEnabled_, std::nullopt, whipKind_};
         if (!animation_ || reducedMotion_) {
             ApplyStrike();
         }
@@ -325,7 +338,7 @@ private:
     {
         if (strike_) {
             const float elapsed = Elapsed(*strike_);
-            if (!strike_->result && elapsed >= 220.0f) {
+            if (!strike_->result && elapsed >= kWhipImpactMs) {
                 ApplyStrike();
             }
             if (elapsed >= 750.0f) {
@@ -347,7 +360,7 @@ private:
     {
         const bool visible = PanelVisible();
         const bool workers = visible && !closing_ && whip_ && animation_ && !reducedMotion_ &&
-            panel_.Count() > 0;
+            (panel_.Count() > 0 || panel_.HasAnimatedIdleMascot());
         const UINT interval = strike_ ? (workers ? 15 : 33) : (workers ? 33 : 0);
         if (interval != frameInterval_) {
             KillTimer(window_, kFrameTimer);
@@ -587,6 +600,7 @@ private:
     PriorityManager priorities_;
     std::optional<Strike> strike_;
     Intensity intensity_{Intensity::normal};
+    WhipKind whipKind_{WhipKind::vine};
     UINT frameInterval_{};
     bool whip_{true};
     bool boostEnabled_{true};

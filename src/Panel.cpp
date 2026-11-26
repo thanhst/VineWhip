@@ -1,9 +1,16 @@
+#include <windows.h>
+#include <initguid.h>
+
 #include "Panel.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <numbers>
 #include <string_view>
+#include <utility>
 
 namespace {
 
@@ -24,10 +31,36 @@ const Color kCoral(255, 177, 151);
 const Color kMint(148, 238, 196);
 const Color kInk(31, 23, 43);
 
+struct WhipChoice {
+    WhipKind kind;
+    const wchar_t* label;
+    Color accent;
+};
+
+const std::array kWhipChoices{
+    WhipChoice{WhipKind::vine, L"Vine Whip", Color(198, 245, 122)},
+    WhipChoice{WhipKind::rattan, L"Rattan", Color(255, 226, 165)},
+    WhipChoice{WhipKind::leather, L"Leather", Color(255, 173, 127)}
+};
+
 float DpiScale(HWND window)
 {
     const UINT dpi = GetDpiForWindow(window);
     return static_cast<float>(dpi ? dpi : USER_DEFAULT_SCREEN_DPI) / 96.0f;
+}
+
+RectF BoostBounds(float clientWidth)
+{
+    return {clientWidth - kGutter - 97.0f, 22.0f, 97.0f, 24.0f};
+}
+
+RectF WhipChoiceBounds(float clientWidth, size_t index)
+{
+    constexpr float left = 57.0f;
+    constexpr float gap = 6.0f;
+    const float count = static_cast<float>(kWhipChoices.size());
+    const float buttonWidth = (clientWidth - left - kGutter - (count - 1.0f) * gap) / count;
+    return {left + static_cast<float>(index) * (buttonWidth + gap), 63.0f, buttonWidth, 25.0f};
 }
 
 bool SameProcess(const AppTarget& left, const AppTarget& right)
@@ -83,6 +116,77 @@ void Line(Graphics& graphics, Color color, float width, PointF start, PointF end
     graphics.DrawLine(&pen, start, end);
 }
 
+void DrawLeaf(Graphics& graphics, PointF base, PointF tip, float curve, Color color)
+{
+    const float centerX = (base.X + tip.X) * 0.5f;
+    const float centerY = (base.Y + tip.Y) * 0.5f;
+    Gdiplus::GraphicsPath leaf;
+    leaf.AddBezier(base, {base.X, centerY - curve}, {centerX, tip.Y - curve}, tip);
+    leaf.AddBezier(tip, {tip.X, centerY + curve}, {centerX, base.Y + curve}, base);
+    leaf.CloseFigure();
+    SolidBrush fill(color);
+    graphics.FillPath(&fill, &leaf);
+    Line(graphics, Color(95, 153, 85), 0.9f, base, {centerX, centerY});
+}
+
+float MascotLean(float strikeMs)
+{
+    if (strikeMs < 0.0f || strikeMs >= kWhipEndMs) {
+        return 0.0f;
+    }
+    if (strikeMs < 100.0f) {
+        return 5.0f * strikeMs / 100.0f;
+    }
+    if (strikeMs < kWhipImpactMs) {
+        return std::lerp(5.0f, -8.0f, (strikeMs - 100.0f) / (kWhipImpactMs - 100.0f));
+    }
+    return std::lerp(-8.0f, 0.0f, (strikeMs - kWhipImpactMs) / (kWhipEndMs - kWhipImpactMs));
+}
+
+PointF DrawPlantMascot(Graphics& graphics, PointF center, WhipKind kind, bool animated, float strikeMs)
+{
+    const Color leafGreen(93, 168, 100);
+    const Color leafLight(188, 231, 116);
+    const Color clay(202, 113, 92);
+    const Color clayLight(252, 161, 124);
+    const float bob = animated ? 1.4f * std::sin(static_cast<float>(GetTickCount64() % 2100) *
+        2.0f * std::numbers::pi_v<float> / 2100.0f) : 0.0f;
+    const float lean = MascotLean(strikeMs);
+    Circle(graphics, Color(33, 27, 48), {center.X - 24.0f, center.Y + 21.0f, 48.0f, 8.0f});
+    center.X += lean;
+    center.Y += bob - std::abs(lean) * 0.3f;
+    const PointF vineRoot{-11.0f, -30.0f};
+    const PointF hand{-24.0f, 4.0f};
+    const auto saved = graphics.Save();
+    graphics.TranslateTransform(center.X, center.Y);
+
+    Line(graphics, kInk, 7.0f, {-10.0f, 13.0f}, {-13.0f, 23.0f});
+    Line(graphics, kInk, 7.0f, {10.0f, 13.0f}, {14.0f, 23.0f});
+    Line(graphics, clay, 5.0f, {-11.0f, 14.0f}, {-14.0f, 22.0f});
+    Line(graphics, clay, 5.0f, {10.0f, 14.0f}, {14.0f, 22.0f});
+    Line(graphics, kInk, 6.0f, {-13.0f, 2.0f}, hand);
+    Line(graphics, clayLight, 3.5f, {-13.0f, 2.0f}, hand);
+    Line(graphics, kInk, 6.0f, {14.0f, 2.0f}, {20.0f, 9.0f});
+    Line(graphics, clayLight, 3.5f, {14.0f, 2.0f}, {20.0f, 9.0f});
+    RoundBox(graphics, {-18.0f, -10.0f, 36.0f, 30.0f}, 10.0f, kInk);
+    RoundBox(graphics, {-15.0f, -9.0f, 30.0f, 26.0f}, 8.0f, clay);
+    RoundBox(graphics, {-18.0f, -14.0f, 36.0f, 10.0f}, 4.0f, clayLight);
+    Line(graphics, leafGreen, 3.5f, {1.0f, -12.0f}, vineRoot);
+    DrawLeaf(graphics, {-3.0f, -17.0f}, {19.0f, -30.0f}, 5.0f, leafGreen);
+    DrawLeaf(graphics, {-5.0f, -21.0f}, {-22.0f, -27.0f}, 3.0f, leafLight);
+    Circle(graphics, Color(255, 221, 140), {vineRoot.X - 3.1f, vineRoot.Y - 3.1f, 6.2f, 6.2f});
+    Circle(graphics, kInk, {-10.0f, 0.0f, 4.0f, 5.0f});
+    Circle(graphics, kInk, {3.0f, 0.0f, 4.0f, 5.0f});
+    Circle(graphics, clayLight, {-13.0f, 6.0f, 4.5f, 2.5f});
+    Circle(graphics, clayLight, {7.0f, 6.0f, 4.5f, 2.5f});
+    Gdiplus::Pen smile(kInk, 1.4f);
+    graphics.DrawArc(&smile, -5.0f, 5.0f, 7.0f, 4.0f, 12.0f, 156.0f);
+    graphics.Restore(saved);
+
+    const PointF attachment = kind == WhipKind::vine ? vineRoot : hand;
+    return {center.X + attachment.X, center.Y + attachment.Y};
+}
+
 void DrawWorker(Graphics& graphics, const OpenApp& app, float top, bool boosted,
                 bool animated, float strikeMs)
 {
@@ -94,8 +198,9 @@ void DrawWorker(Graphics& graphics, const OpenApp& app, float top, bool boosted,
     const double phase = animated ? static_cast<double>(GetTickCount64()) * 0.0062831853 * frequency +
         static_cast<double>(app.target.pid % 23) : 0.0;
     const float motion = static_cast<float>(std::sin(phase));
-    const float jolt = animated && strikeMs >= 220.0f && strikeMs < 360.0f
-        ? -7.0f * std::sin((strikeMs - 220.0f) / 140.0f * 3.1415927f) : 0.0f;
+    const float age = strikeMs - kWhipImpactMs;
+    const float jolt = animated && age >= 0.0f && age < 140.0f
+        ? -7.0f * std::sin(age / 140.0f * std::numbers::pi_v<float>) : 0.0f;
     const float headY = top + 11.0f + motion * 1.3f + jolt;
 
     RoundBox(graphics, {21.0f, top + 7.0f, 88.0f, 66.0f}, 12.0f, Color(35, 29, 52));
@@ -138,6 +243,98 @@ const wchar_t* StrikeLabel(BoostResult result)
 }
 
 } // namespace
+
+void Panel::MascotClip::Load(const wchar_t* path)
+{
+    auto gif = std::make_unique<Gdiplus::Image>(path);
+    GUID format{};
+    if (gif->GetLastStatus() != Gdiplus::Ok || gif->GetRawFormat(&format) != Gdiplus::Ok ||
+        format != Gdiplus::ImageFormatGIF || !gif->GetWidth() || !gif->GetHeight()) {
+        return;
+    }
+
+    const UINT count = std::max(1U, gif->GetFrameCount(&Gdiplus::FrameDimensionTime));
+    const UINT propertyBytes = gif->GetPropertyItemSize(PropertyTagFrameDelay);
+    const BYTE* delays = nullptr;
+    auto storage = std::make_unique<BYTE[]>(propertyBytes);
+    if (propertyBytes >= sizeof(Gdiplus::PropertyItem)) {
+        auto* property = reinterpret_cast<Gdiplus::PropertyItem*>(storage.get());
+        if (gif->GetPropertyItem(PropertyTagFrameDelay, propertyBytes, property) == Gdiplus::Ok &&
+            property->type == PropertyTagTypeLong && property->length / sizeof(ULONG) >= count) {
+            delays = static_cast<const BYTE*>(property->value);
+        }
+    }
+
+    frameEnds.reserve(count);
+    ULONGLONG elapsed = 0;
+    for (UINT frame = 0; frame < count; ++frame) {
+        ULONG hundredths = 0;
+        if (delays) {
+            std::memcpy(&hundredths, delays + static_cast<size_t>(frame) * sizeof(hundredths),
+                sizeof(hundredths));
+        }
+        elapsed += hundredths ? static_cast<ULONGLONG>(hundredths) * 10 : 100;
+        frameEnds.push_back(elapsed);
+    }
+    image = std::move(gif);
+}
+
+bool Panel::MascotClip::Draw(Graphics& graphics, RectF bounds, ULONGLONG elapsedMs)
+{
+    const auto next = std::upper_bound(frameEnds.begin(), frameEnds.end(), elapsedMs);
+    const UINT frame = static_cast<UINT>(next - frameEnds.begin());
+    if (currentFrame != frame) {
+        if (image->SelectActiveFrame(&Gdiplus::FrameDimensionTime, frame) != Gdiplus::Ok) {
+            return false;
+        }
+        currentFrame = frame;
+    }
+    return graphics.DrawImage(image.get(), bounds) == Gdiplus::Ok;
+}
+
+void Panel::LoadMascotSprites()
+{
+    std::wstring executable(32768, L'\0');
+    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
+    if (!length || length >= executable.size()) {
+        return;
+    }
+    executable.resize(length);
+    const auto folder = std::filesystem::path(executable).parent_path();
+    idleMascot_.Load((folder / L"mascot-idle.gif").c_str());
+    strikeMascot_.Load((folder / L"mascot-strike.gif").c_str());
+}
+
+PointF Panel::DrawMascot(Graphics& graphics, PointF center, WhipKind kind, bool animated, float strikeMs)
+{
+    const bool attacking = animated && strikeMs >= 0.0f;
+    const bool useStrikeClip = attacking && strikeMascot_.image;
+    auto& clip = useStrikeClip || !idleMascot_.image ? strikeMascot_ : idleMascot_;
+    if (clip.image) {
+        const ULONGLONG duration = clip.frameEnds.back();
+        ULONGLONG elapsed = 0;
+        if (useStrikeClip) {
+            const auto position = static_cast<ULONGLONG>(static_cast<double>(duration) * strikeMs / kWhipEndMs);
+            elapsed = std::min(duration - 1, position);
+        } else if (animated && idleMascot_.image) {
+            elapsed = GetTickCount64() % duration;
+        }
+
+        const float imageWidth = static_cast<float>(clip.image->GetWidth());
+        const float imageHeight = static_cast<float>(clip.image->GetHeight());
+        const float factor = std::min(62.0f / imageWidth, 62.0f / imageHeight);
+        const float drawWidth = imageWidth * factor;
+        const float drawHeight = imageHeight * factor;
+        const float lean = useStrikeClip ? 0.0f : MascotLean(strikeMs);
+        const RectF bounds(center.X + lean - drawWidth / 2.0f, center.Y + 23.0f - drawHeight,
+            drawWidth, drawHeight);
+        if (clip.Draw(graphics, bounds, elapsed)) {
+            return {bounds.X + drawWidth * 0.18f,
+                bounds.Y + drawHeight * (kind == WhipKind::vine ? 0.28f : 0.55f)};
+        }
+    }
+    return DrawPlantMascot(graphics, center, kind, animated, strikeMs);
+}
 
 const OpenApp* Panel::AppAt(int index) const
 {
@@ -245,9 +442,26 @@ bool Panel::HitsBoostSwitch(HWND window, POINT point) const
     RECT client{};
     GetClientRect(window, &client);
     const float scale = DpiScale(window);
-    const float fromRight = static_cast<float>(client.right - point.x) / scale;
+    const float clientWidth = static_cast<float>(client.right) / scale;
+    const float x = static_cast<float>(point.x) / scale;
     const float y = static_cast<float>(point.y) / scale;
-    return fromRight >= 14.0f && fromRight <= 111.0f && y >= 34.0f && y <= 57.0f;
+    return BoostBounds(clientWidth).Contains(x, y);
+}
+
+std::optional<WhipKind> Panel::WhipKindAt(HWND window, POINT point) const
+{
+    RECT client{};
+    GetClientRect(window, &client);
+    const float scale = DpiScale(window);
+    const float clientWidth = static_cast<float>(client.right) / scale;
+    const float x = static_cast<float>(point.x) / scale;
+    const float y = static_cast<float>(point.y) / scale;
+    for (size_t index = 0; index < kWhipChoices.size(); ++index) {
+        if (WhipChoiceBounds(clientWidth, index).Contains(x, y)) {
+            return kWhipChoices[index].kind;
+        }
+    }
+    return std::nullopt;
 }
 
 void Panel::Paint(HWND window, HDC dc, const PanelSettings& settings, const PanelStrike* strike)
@@ -267,6 +481,7 @@ void Panel::Paint(HWND window, HDC dc, const PanelSettings& settings, const Pane
     const bool boostReady = settings.whip && settings.boost;
     const bool animated = settings.whip && settings.animation && !settings.reducedMotion;
     const int hover = cursor_ ? HitTest(window, *cursor_) : -1;
+    const auto hoveredWhip = cursor_ ? WhipKindAt(window, *cursor_) : std::nullopt;
     {
         Graphics graphics(buffer_.get());
         graphics.Clear(kBackground);
@@ -275,23 +490,34 @@ void Panel::Paint(HWND window, HDC dc, const PanelSettings& settings, const Pane
         graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
         graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
 
-        Label(graphics, L"THE DESKTOP WORKROOM", {14.0f, 10.0f, w - 28.0f, 19.0f},
-            10.5f, kCoral, true);
-        Label(graphics, L"VineWhip", {13.0f, 24.0f, w - 136.0f, 41.0f}, 33.0f, kText, true);
-        RoundBox(graphics, {w - 111.0f, 34.0f, 97.0f, 23.0f}, 11.0f,
+        Label(graphics, L"VineWhip", {13.0f, 6.0f, w - 136.0f, 41.0f}, 33.0f, kText, true);
+        Label(graphics, settings.whip ? L"Click an app to strike" : L"Whip Mode is paused",
+            {14.0f, 44.0f, w - 136.0f, 14.0f}, 11.5f, kMuted);
+        const RectF boostButton = BoostBounds(w);
+        RoundBox(graphics, boostButton, 11.0f,
             boostReady ? Color(40, 68, 61) : Color(57, 47, 73));
-        Label(graphics, boostReady ? L"BOOST ON" : L"BOOST OFF", {w - 111.0f, 34.0f, 97.0f, 23.0f},
+        Label(graphics, boostReady ? L"BOOST ON" : L"BOOST OFF", boostButton,
             10.5f, boostReady ? kMint : kMuted, true, true);
-        Label(graphics, settings.whip ? L"Click a worker to crack the whip." : L"Whip Mode is paused.",
-            {14.0f, 66.0f, w - 28.0f, 19.0f}, 12.5f, kMuted);
+        Label(graphics, L"Whip", {14.0f, 63.0f, 40.0f, 25.0f}, 12.0f, kMuted, true);
+        for (size_t index = 0; index < kWhipChoices.size(); ++index) {
+            const auto& choice = kWhipChoices[index];
+            const auto bounds = WhipChoiceBounds(w, index);
+            const bool selected = choice.kind == settings.whipKind;
+            const Color fill = selected ? choice.accent :
+                hoveredWhip == choice.kind ? Color(67, 51, 88) : Color(44, 36, 61);
+            RoundBox(graphics, bounds, 7.0f, fill);
+            Label(graphics, choice.label, bounds, 12.0f, selected ? kInk : choice.accent, true, true);
+        }
 
         if (Count() == 0) {
             RoundBox(graphics, {14.0f, static_cast<float>(kListTop), w - 28.0f, 101.0f}, 12.0f,
                 Color(44, 36, 61));
-            Label(graphics, L"No open apps found", {24.0f, 116.0f, w - 48.0f, 26.0f},
-                17.0f, kText, true, true);
-            Label(graphics, L"Open an app and it will appear here.", {24.0f, 148.0f, w - 48.0f, 21.0f},
-                13.0f, kMuted, false, true);
+            DrawMascot(graphics, {57.0f, 150.0f}, settings.whipKind,
+                animated && HasAnimatedIdleMascot(), -1.0f);
+            Label(graphics, L"No open apps found", {94.0f, 118.0f, w - 108.0f, 26.0f},
+                17.0f, kText, true);
+            Label(graphics, L"Open an app and it will appear here.", {94.0f, 148.0f, w - 108.0f, 21.0f},
+                13.0f, kMuted);
         }
         const auto clipped = graphics.Save();
         graphics.SetClip(RectF(0.0f, static_cast<float>(kListTop), w,
@@ -310,22 +536,31 @@ void Panel::Paint(HWND window, HDC dc, const PanelSettings& settings, const Pane
                 focused ? Color(67, 51, 88) : Color(44, 36, 61);
             RoundBox(graphics, {14.0f, top, w - 28.0f, 80.0f}, 12.0f, card);
             DrawWorker(graphics, app, top, boosted, animated, hit ? strike->elapsedMs : -1.0f);
-            Label(graphics, app.title, {120.0f, top + 14.0f, w - 147.0f, 25.0f}, 15.0f, kText, true);
+            Label(graphics, app.title, {120.0f, top + 21.0f, w - 203.0f, 25.0f}, 15.0f, kText, true);
             const std::wstring status = showResult ? StrikeLabel(*strike->result) :
                 restoring ? L"Restore pending" : boosted ? L"Above normal  /  Fast typing" :
                 L"Working  /  PID " + std::to_wstring(app.target.pid);
-            Label(graphics, status, {120.0f, top + 42.0f, w - 147.0f, 20.0f},
+            Label(graphics, status, {120.0f, top + 47.0f, w - 203.0f, 20.0f},
                 12.0f, boosted ? kMint : showResult ? kCoral : kMuted, showResult || boosted);
             if (hit) {
                 impactTop = top;
             }
         }
-        if (animated && strike && impactTop >= 0.0f && strike->elapsedMs < 500.0f) {
-            DrawWhipEffect(graphics, {49.0f, impactTop + 27.0f}, strike->elapsedMs,
-                settings.intensity, 0.62f, true);
-        } else if (animated && hover >= 0 && cursor_) {
+        const bool attacking = animated && strike && impactTop >= 0.0f && strike->elapsedMs < kWhipEndMs;
+        if (end > firstRow_) {
+            const int mascotIndex = std::clamp(selection_, firstRow_, end - 1);
+            const float top = attacking ? impactTop : static_cast<float>(kListTop +
+                (mascotIndex - firstRow_) * kRowHeight);
+            const WhipKind kind = attacking ? strike->whipKind : settings.whipKind;
+            const float strikeMs = attacking ? strike->elapsedMs : -1.0f;
+            const PointF source = DrawMascot(graphics, {w - 51.0f, top + 43.0f}, kind, animated, strikeMs);
+            if (attacking) {
+                DrawWhipStrike(graphics, source, {49.0f, top + 27.0f}, strikeMs, kind, settings.intensity);
+            }
+        }
+        if (!attacking && animated && hover >= 0 && cursor_) {
             const PointF point(static_cast<float>(cursor_->x) / scale, static_cast<float>(cursor_->y) / scale);
-            DrawWhipEffect(graphics, point, -1.0f, settings.intensity, 0.4f, point.X < 55.0f);
+            DrawWhipPreview(graphics, point, settings.whipKind);
         }
         graphics.Restore(clipped);
         Fill(graphics, Color(65, 53, 82), {14.0f, 371.0f, w - 28.0f, 1.0f});
